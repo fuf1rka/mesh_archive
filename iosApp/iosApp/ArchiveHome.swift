@@ -86,6 +86,7 @@ private struct ArchiveDock: View {
 
 struct ArchiveHome: View {
     @ObservedObject var diary: Diary
+    @State private var appearance = false
     @Environment(\.scenePhase) private var phase
     private var bridge: ArchiveBridge { diary.bridge }
 
@@ -121,13 +122,18 @@ struct ArchiveHome: View {
                 .frame(maxWidth: 720).frame(maxWidth: .infinity)
             }
             .id(diary.section)
+            .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
+                let calendar = SchoolDate.calendar
+                if calendar.isDateInYesterday(diary.day) { diary.day = calendar.startOfDay(for: Date()) }
+                bridge.refresh()
+            }
             .refreshable {
                 bridge.refresh()
                 if diary.section == .schedule {
                     bridge.loadWeek(start: SchoolDate.key(SchoolDate.monday(diary.day)), force: true)
                 }
-                for _ in 0..<120 where bridge.refreshing || bridge.fetching {
-                    if Task.isCancelled { break }
+                for _ in 0..<120 {
+                    if Task.isCancelled || !(bridge.refreshing || bridge.fetching) { break }
                     try? await Task.sleep(nanoseconds: 100_000_000)
                 }
             }
@@ -147,6 +153,7 @@ struct ArchiveHome: View {
             Button("Отмена", role: .cancel) {}
         }
         .sheet(isPresented: $diary.wallpaperPicker) { WallpaperPicker(diary: diary) }
+        .sheet(isPresented: $appearance) { AppearanceSheet(diary: diary) }
         .alert("Не удалось установить обои", isPresented: Binding(
             get: { diary.errorMessage != nil }, set: { if !$0 { diary.errorMessage = nil } }
         )) { Button("OK") {} } message: { Text(diary.errorMessage ?? "") }
@@ -163,6 +170,7 @@ struct ArchiveHome: View {
                 .multilineTextAlignment(.center).accessibilityAddTraits(.isHeader)
             Spacer(minLength: 6)
             Menu {
+                Button("Вид расписания") { appearance = true }
                 Button("Профиль и настройки") { diary.open("SETTINGS") }
                 Button("Дневник") { diary.open("DASHBOARD") }
                 Button("Все возможности раздела") { diary.open(diary.section.route) }

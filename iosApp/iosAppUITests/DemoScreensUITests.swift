@@ -1,111 +1,60 @@
 import XCTest
 
-/// Opens the app in demo mode (no real MESH account) and saves a screenshot of every
-/// reachable tab as a test attachment. Used by .github/workflows/ios-screenshots.yml.
+/// The simulator uses the repository's built-in demo. Never use a real school account here.
 final class DemoScreensUITests: XCTestCase {
-
-    override func setUp() {
-        super.setUp()
-        continueAfterFailure = true
-    }
-
     private func snap(_ name: String) {
-        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
+        let photo = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        photo.name = name
+        photo.lifetime = .keepAlways
+        add(photo)
     }
 
-    private func attachAccessibility(_ name: String, _ app: XCUIApplication) {
-        let attachment = XCTAttachment(string: app.debugDescription)
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
+    private func tap(_ key: String, _ app: XCUIApplication) throws {
+        let element = app.buttons[key].firstMatch
+        guard element.waitForExistence(timeout: 12), element.isHittable else {
+            snap("missing-" + key)
+            XCTFail("Не найдена кнопка \(key)")
+            throw NSError(domain: "archivemesh.ui", code: 1)
+        }
+        element.tap()
     }
 
-    private func labelContains(_ text: String) -> NSPredicate {
-        NSPredicate(format: "label CONTAINS[c] %@", text)
-    }
-
-    /// Prefer a button with the label, fall back to any element with it.
-    private func find(_ app: XCUIApplication, _ text: String) -> XCUIElement {
-        let button = app.buttons.matching(labelContains(text)).firstMatch
-        if button.exists { return button }
-        return app.descendants(matching: .any).matching(labelContains(text)).firstMatch
-    }
-
-    func testDemoModeScreens() {
+    func testDemoModeScreens() throws {
         let app = XCUIApplication()
         app.launch()
-        sleep(8)
-        snap("00-start")
-
-        // Skip intro / onboarding pages if the app shows any.
-        for label in ["Пропустить", "Далее", "Начать"] {
-            for _ in 0..<4 {
-                let element = find(app, label)
-                guard element.exists, element.isHittable else { break }
-                element.tap()
-                sleep(2)
-            }
-        }
-
-        snap("00-before-demo-tap")
-        attachAccessibility("00-before-demo-tap-accessibility", app)
-        let demo = find(app, "Демо-режим")
-        if demo.waitForExistence(timeout: 5), demo.isHittable {
-            demo.tap()
-        } else {
-            // Compose content is visible, but XCTest exposes its elements as generic `Other`.
-            // On the fixed iPhone 17 Pro simulator, OCR placed this button at x=0.50, y=0.91.
-            app.coordinate(withNormalizedOffset: CGVector(dx: 0.50, dy: 0.91)).tap()
-        }
-        snap("01-after-demo-tap")
-        sleep(10)
-        // The native dock calls the schedule tab “Уроки”; older builds used “Расписание”.
-        let scheduleTab = app.buttons.matching(
-            NSPredicate(format: "label IN %@", argumentArray: [["Уроки", "Расписание"]])
-        ).firstMatch
-        guard scheduleTab.waitForExistence(timeout: 20), scheduleTab.isHittable else {
-            snap("01-demo-not-opened")
-            attachAccessibility("01-demo-postcondition-accessibility", app)
-            XCTFail("Демо-режим не открыл вкладку «Уроки»")
-            return
-        }
-        snap("01-demo-home")
-        let scheduleTitle = scheduleTab.label
-        scheduleTab.tap()
-
-        // Check the weekly calendar's controls, not just the presence of the dock.
-        let nextWeek = app.descendants(matching: .any)
-            .matching(labelContains("Следующая неделя")).firstMatch
-        guard nextWeek.waitForExistence(timeout: 15) else {
-            snap("02-schedule-not-opened")
-            attachAccessibility("02-schedule-postcondition-accessibility", app)
-            XCTFail("После нажатия на вкладку «Уроки» не открылся календарь расписания")
-            return
-        }
-
-        // Native dock tabs carry their titles as accessibility labels.
-        var index = 2
-        for title in [scheduleTitle, "Оценки", "Домашние", "ДЗ", "Дневник", "Ещё", "Профиль", "Главная"] {
-            if title != scheduleTitle {
-                let tab = app.buttons.matching(labelContains(title)).firstMatch
-                guard tab.exists, tab.isHittable else { continue }
-                tab.tap()
-            }
-            sleep(4)
-            snap(String(format: "%02d-%@", index, title))
-            index += 1
-            app.swipeUp()
-            sleep(2)
-            snap(String(format: "%02d-%@-scrolled", index, title))
-            index += 1
-            app.swipeDown()
-            sleep(1)
-        }
-        if index == 2 {
-            snap("02-no-tabs-found")
-        }
+        XCTAssertTrue(app.buttons["diary.demo"].waitForExistence(timeout: 30))
+        snap("00-login")
+        try tap("diary.demo", app)
+        XCTAssertTrue(app.buttons["lesson.0"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.buttons["balance"].exists)
+        XCTAssertTrue(app.buttons["recent"].exists)
+        snap("01-schedule")
+        try tap("Следующая неделя", app)
+        XCTAssertFalse(app.buttons["lesson.0"].exists)
+        snap("02-empty-week")
+        try tap("Сегодня", app)
+        XCTAssertTrue(app.buttons["lesson.0"].waitForExistence(timeout: 4))
+        try tap("recent", app)
+        XCTAssertTrue(app.segmentedControls.firstMatch.waitForExistence(timeout: 5))
+        snap("03-recent")
+        try tap("tab.HOMEWORK", app)
+        XCTAssertTrue(app.switches.firstMatch.waitForExistence(timeout: 5))
+        snap("04-homework")
+        try tap("tab.DASHBOARD", app)
+        XCTAssertTrue(app.buttons["Питание и баланс"].waitForExistence(timeout: 5))
+        snap("05-directory")
+        app.swipeUp()
+        snap("06-directory-scrolled")
+        try tap("tab.SCHEDULE", app)
+        XCTAssertTrue(app.buttons["lesson.0"].waitForExistence(timeout: 5))
+        try tap("Обои", app)
+        XCTAssertTrue(app.buttons["Выбрать фото"].waitForExistence(timeout: 5))
+        snap("07-wallpaper")
+        try tap("Отмена", app)
+        try tap("lesson.0", app)
+        XCTAssertTrue(app.buttons["lesson.materials"].waitForExistence(timeout: 10))
+        snap("08-lesson")
+        try tap("Назад", app)
+        XCTAssertTrue(app.buttons["lesson.0"].waitForExistence(timeout: 5))
     }
 }

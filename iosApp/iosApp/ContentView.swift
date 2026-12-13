@@ -44,9 +44,10 @@ final class Diary: ObservableObject {
     deinit { bridge.stop() }
 
     func open(_ route: String, prepare: () -> Void = {}) {
+        let leavingLogin = bridge.atLogin
         bridge.navigate(route: route)
         prepare()
-        expanded = route != "AUTH"
+        expanded = !leavingLogin && route != "AUTH"
     }
 
     func select(_ dest: SectionID) {
@@ -62,7 +63,7 @@ struct ContentView: View {
     var body: some View {
         Group {
             if diary.bridge.atLogin {
-                ComposeView(bridge: diary.bridge).ignoresSafeArea()
+                ArchiveWelcome(diary: diary)
             } else {
                 ArchiveHome(diary: diary)
                     .fullScreenCover(isPresented: $diary.expanded, onDismiss: { diary.bridge.closeDetails() }) {

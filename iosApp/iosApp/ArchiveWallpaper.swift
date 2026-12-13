@@ -46,7 +46,7 @@ struct ArchiveWallpaper: View {
                     Image(uiImage: image).resizable().scaledToFill()
                         .frame(width: proxy.size.width, height: proxy.size.height)
                         .blur(radius: max(0, blur), opaque: true)
-                        .overlay(Color.black.opacity(min(0.95, max(0.46, dim))))
+                        .overlay(Color.black.opacity(min(0.95, max(0, dim))))
                         .clipped()
                 }
             }

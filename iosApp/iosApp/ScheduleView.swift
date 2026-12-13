@@ -2,7 +2,11 @@ import SwiftUI
 import ComposeApp
 
 enum SchoolDate {
-    static var calendar: Calendar { Calendar(identifier: .gregorian) }
+    static var calendar: Calendar {
+        var result = Calendar(identifier: .gregorian)
+        result.timeZone = .autoupdatingCurrent
+        return result
+    }
     static let ru = Locale(identifier: "ru_RU")
     static func shift(_ day: Date, _ count: Int) -> Date {
         calendar.date(byAdding: .day, value: count, to: day) ?? day
@@ -28,6 +32,8 @@ enum SchoolDate {
 
 struct ScheduleView: View {
     @ObservedObject var diary: Diary
+    @State private var selectedLesson: LessonSelection?
+    @State private var pendingDetail: LessonScheduleItem?
     @Environment(\.dynamicTypeSize) private var size
     private var bridge: ArchiveBridge { diary.bridge }
     private var monday: Date { SchoolDate.monday(diary.day) }
@@ -62,7 +68,7 @@ struct ScheduleView: View {
                         ForEach(lessons.indices, id: \.self) { i in
                             let lesson = lessons[i]
                             Button {
-                                diary.open("SCHEDULE") { bridge.openLesson(item: lesson) }
+                                selectedLesson = LessonSelection(item: lesson)
                             } label: {
                                 LessonLine(lesson: lesson, bridge: bridge, day: diary.day,
                                            now: context.date, separator: i < lessons.count - 1)
@@ -73,6 +79,17 @@ struct ScheduleView: View {
             }
         }
         .task(id: weekID) { bridge.loadWeek(start: SchoolDate.key(monday), force: false) }
+        .sheet(item: $selectedLesson, onDismiss: {
+            if let item = pendingDetail {
+                pendingDetail = nil
+                diary.open("SCHEDULE") { bridge.openLesson(item: item) }
+            }
+        }) { selection in
+            LessonSheet(item: selection.item, day: diary.day) {
+                pendingDetail = selection.item
+                selectedLesson = nil
+            }
+        }
     }
 
     @ViewBuilder private var summary: some View {
@@ -93,9 +110,10 @@ struct ScheduleView: View {
             VStack(alignment: size.isAccessibilitySize ? .leading : .trailing, spacing: 6) {
                 Text("Последние оценки").font(.footnote).foregroundColor(.secondary)
                 HStack(spacing: 5) {
-                    if bridge.recent.isEmpty { Text("—") }
-                    ForEach(Array(bridge.recent.prefix(4)).indices, id: \.self) { index in
-                        GradeBadge(item: bridge.recent[index])
+                    let marks = Array(bridge.recent.prefix(4))
+                    if marks.isEmpty { Text("—") }
+                    ForEach(marks.indices, id: \.self) { index in
+                        GradeBadge(item: marks[index])
                     }
                 }.frame(minHeight: 30)
             }
@@ -146,6 +164,62 @@ struct ScheduleView: View {
                 }
             })
         }
+    }
+}
+
+private struct LessonSelection: Identifiable {
+    let id = UUID()
+    let item: LessonScheduleItem
+}
+
+private struct LessonSheet: View {
+    let item: LessonScheduleItem
+    let day: Date
+    let more: () -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    @ViewBuilder private func field(_ title: String, _ value: String?) -> some View {
+        if let value, !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(title).font(.footnote).foregroundColor(.secondary)
+                Text(value).textSelection(.enabled)
+            }
+            Divider()
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Button("Назад") { dismiss() }.frame(minHeight: 44)
+                Spacer()
+                Text(SchoolDate.title(day)).font(.subheadline).foregroundColor(.secondary)
+            }.padding(.horizontal, 22).padding(.top, 12)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    HStack(spacing: 14) {
+                        SubjectSymbol(subject: item.subject)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(item.subject).font(.system(.title2, design: .serif).bold())
+                            Text([item.startTime, item.endTime].filter { !$0.isEmpty }.joined(separator: "–"))
+                                .monospacedDigit().foregroundColor(.secondary)
+                        }
+                    }
+                    if item.isCanceled { Text("Урок отменён") }
+                    else if item.isReplaced { Text("Замена") }
+                    field("Место", [item.room, item.locationInfo ?? ""].filter { !$0.isEmpty }.joined(separator: " · "))
+                    field("Преподаватель", item.teacherName)
+                    field("Тема урока", item.topic)
+                    field("Домашнее задание", item.homework)
+                    field("Оценка", item.rawMark)
+                    field("Комментарий", item.markComment)
+                    Button(action: more) {
+                        Label("Материалы и подробности", systemImage: "doc.text")
+                            .frame(maxWidth: .infinity, minHeight: 54).archiveGlass()
+                    }.accessibilityIdentifier("lesson.materials")
+                }.padding(22)
+            }
+        }.background(Color.black.ignoresSafeArea()).tint(.white).preferredColorScheme(.dark)
     }
 }
 

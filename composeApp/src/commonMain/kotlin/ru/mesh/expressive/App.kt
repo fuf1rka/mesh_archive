@@ -287,7 +287,7 @@ fun MeshMainApp(
     val initialDockIndex = remember(dockTabs) {
         val savedTabStr = viewModel.sessionManager.startTab
         val savedTab = try { MainTab.valueOf(savedTabStr) } catch (_: Exception) { MainTab.DASHBOARD }
-        val idx = dockTabs.indexOf(savedTab)
+        val idx = dockTabs.indexOf(currentTab).takeIf { it >= 0 } ?: dockTabs.indexOf(savedTab)
         if (idx >= 0) idx else 0
     }.coerceIn(0, (dockTabs.size - 1).coerceAtLeast(0))
     val pagerState = rememberPagerState(

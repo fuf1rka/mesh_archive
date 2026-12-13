@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.window.ComposeUIViewController
+import com.russhwolf.settings.Settings
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.datetime.*
@@ -14,11 +15,16 @@ import ru.mesh.expressive.data.repository.MeshRepository
 import ru.mesh.expressive.ui.platform.iosEdgeSwipeBack
 import ru.mesh.expressive.ui.viewmodel.MainTab
 import ru.mesh.expressive.ui.viewmodel.MeshMainViewModel
-import ru.mesh.expressive.util.CollegeScheduleUtils
+import ru.mesh.expressive.util.diarySchedule
 
 /** Shared by SwiftUI and every embedded Compose route. Never export credentials to the UI. */
 class ArchiveBridge {
-    private val session = SessionManager()
+    // Seed only unset preferences. Keep the existing user's explicit choices.
+    private val session = SessionManager(Settings().apply {
+        if (!hasKey("visual_style")) putString("visual_style", "MONOCHROME")
+        if (!hasKey("is_amoled_dark")) putBoolean("is_amoled_dark", true)
+        if (!hasKey("start_tab")) putString("start_tab", "SCHEDULE")
+    })
     private val model = MeshMainViewModel(MeshRepository(session), session)
     private val scope = MainScope()
     private var observer: Job? = null
@@ -31,6 +37,14 @@ class ArchiveBridge {
     }
 
     val atLogin get() = model.currentTab.value == MainTab.AUTH
+    val regionName get() = model.selectedRegion.value.shortName
+    val useMosRu get() = model.selectedRegion.value.usesMosRuOAuth
+    val webProvider get() = model.selectedRegion.value.isGosuslugiProvider
+    val authenticating get() = model.isOAuthLoading.value
+    val signInFailed get() = model.oAuthError.value != null
+    val hasSession get() = model.isLoggedIn
+    fun signIn() = model.startOAuthLogin(useEsia = true)
+    fun abortSignIn() = model.resetOAuthState()
     val needsLogin get() = model.showReAuthDialog.value
     val refreshing get() = model.isRefreshing.value
     val offline get() = model.isOffline.value
@@ -50,15 +64,24 @@ class ArchiveBridge {
     val showRoom get() = model.showScheduleRoom.value
     val showTeacher get() = model.showScheduleTeacher.value
     val showChanges get() = model.showScheduleReplacement.value
+    val hideActivities get() = model.hideExtraActivities.value
+    fun displayRooms(enabled: Boolean) = model.toggleShowScheduleRoom(enabled)
+    fun displayTeachers(enabled: Boolean) = model.toggleShowScheduleTeacher(enabled)
+    fun displayChanges(enabled: Boolean) = model.toggleShowScheduleReplacement(enabled)
+    fun hideExtras(enabled: Boolean) = model.toggleHideExtraActivities(enabled)
+    fun enableHaptics(enabled: Boolean) = model.toggleHapticFeedback(enabled)
+    fun changeDim(value: Float) = model.setWallpaperDim(value)
+    fun changeBlur(value: Float) = model.setWallpaperBlur(value)
 
     fun observe(changed: () -> Unit) {
         observer?.cancel()
         val sources: List<StateFlow<*>> = with(model) {
-            listOf(currentTab, showReAuthDialog, isRefreshing, isOffline, loadingWeek, failedWeek,
+            listOf(currentTab, selectedRegion, isOAuthLoading, oAuthError,
+                showReAuthDialog, isRefreshing, isOffline, loadingWeek, failedWeek,
                 studentProfile, mealsBalance, recentMarks, homeworkList, subjectSummaries,
                 weekSchedule, scheduleToday, scheduleTomorrow, customClubs, hideExtraActivities,
                 showScheduleTeacher, showScheduleRoom, showScheduleReplacement, isCollegeRegion,
-                wallpaperPath, wallpaperDim, wallpaperBlur)
+                wallpaperPath, wallpaperDim, wallpaperBlur, hapticFeedbackEnabled)
         }
         observer = scope.launch {
             combine(sources.map { source -> source.map { Unit } }) { Unit }.collect { changed() }
@@ -113,13 +136,10 @@ class ArchiveBridge {
 
     fun lessons(day: String): List<LessonScheduleItem> {
         val today = Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault()).date
-        val entries = model.weekSchedule.value[day] ?: when (day) {
-            today.toString() -> model.scheduleToday.value
-            today.plus(1, DateTimeUnit.DAY).toString() -> model.scheduleTomorrow.value
-            else -> emptyList()
-        }
-        val visible = if (model.hideExtraActivities.value) entries.filterNot { it.isExtraActivity } else entries
-        val grouped = if (college) CollegeScheduleUtils.mergeConsecutiveCollegePairs(visible) else visible
-        return CollegeScheduleUtils.mergeScheduleWithCustomClubs(grouped, day, model.customClubs.value)
+        return diarySchedule(
+            day, today, if (hasSession) model.weekSchedule.value else emptyMap(),
+            model.scheduleToday.value, model.scheduleTomorrow.value,
+            if (hasSession) model.customClubs.value else emptyList(), college, hideActivities
+        )
     }
 }

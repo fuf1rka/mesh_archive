@@ -4106,6 +4106,7 @@ class MeshRepository(val sessionManager: SessionManager) {
     }
 
     private fun loadDemoData() {
+        _weekSchedule.value = emptyMap()
         _studentProfile.value = DemoMockDataProvider.studentProfile
         _scheduleToday.value = DemoMockDataProvider.scheduleToday
         _scheduleTomorrow.value = emptyList()
@@ -7204,6 +7205,9 @@ class MeshRepository(val sessionManager: SessionManager) {
             )
         }
         _weekSchedule.value = emptyMap()
+        _scheduleToday.value = emptyList()
+        _scheduleTomorrow.value = emptyList()
+        _mealsBalance.value = MealsBalance()
         _homeworkList.value = emptyList()
         _subjectSummaries.value = emptyList()
         fetchRemoteData()
