@@ -72,14 +72,13 @@ import kotlin.math.abs
 
 @Composable
 @Preview
-fun App() {
+fun App(sharedModel: MeshMainViewModel? = null) {
     InitPlatformUi()
 
-    val sessionManager = remember { SessionManager() }
-    val repository = remember(sessionManager) { MeshRepository(sessionManager) }
-    val mainViewModel = remember(repository, sessionManager) {
-        MeshMainViewModel(repository, sessionManager)
+    val mainViewModel = remember(sharedModel) {
+        sharedModel ?: SessionManager().let { MeshMainViewModel(MeshRepository(it), it) }
     }
+    val sessionManager = mainViewModel.sessionManager
 
     var isMonetEnabled by remember { mutableStateOf(sessionManager.isMonetEnabled) }
     val themeMode by mainViewModel.themeMode.collectAsState()

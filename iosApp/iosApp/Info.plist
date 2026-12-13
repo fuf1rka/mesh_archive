@@ -5,7 +5,7 @@
     <key>CFBundleDevelopmentRegion</key>
     <string>ru</string>
     <key>CFBundleDisplayName</key>
-    <string>МЭШ Expressive</string>
+    <string>archivemesh</string>
     <key>CFBundleExecutable</key>
     <string>$(EXECUTABLE_NAME)</string>
     <key>CFBundleIdentifier</key>
@@ -27,7 +27,7 @@
     <key>NSCameraUsageDescription</key>
     <string>Камера нужна, чтобы сделать фото работы для прикрепления к уроку.</string>
     <key>NSPhotoLibraryUsageDescription</key>
-    <string>Медиатека нужна, чтобы выбрать фото работы или аватар.</string>
+    <string>Медиатека нужна, чтобы выбрать обои, фото работы или аватар.</string>
     <key>UIApplicationSceneManifest</key>
     <dict>
         <key>UIApplicationSupportsMultipleScenes</key>
