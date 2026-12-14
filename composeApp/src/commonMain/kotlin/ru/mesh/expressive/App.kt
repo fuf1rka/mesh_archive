@@ -1647,7 +1647,7 @@ fun MeshMainApp(
     }
 }
 
-private fun tabTitle(tab: MainTab): String = when (tab) {
+internal fun tabTitle(tab: MainTab): String = when (tab) {
     MainTab.DASHBOARD -> "Дневник МЭШ"
     MainTab.SCHEDULE -> "Расписание"
     MainTab.HOMEWORK -> "Задания"
@@ -1672,7 +1672,7 @@ private fun tabTitle(tab: MainTab): String = when (tab) {
 }
 
 @Composable
-private fun TabScreenContent(
+internal fun TabScreenContent(
     tab: MainTab,
     viewModel: MeshMainViewModel,
     isMonetEnabled: Boolean,

@@ -8,6 +8,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -57,6 +58,8 @@ import ru.mesh.expressive.data.model.TournamentUiItem
 import ru.mesh.expressive.data.model.TournamentParticipantUiItem
 import ru.mesh.expressive.data.model.TournamentTaskUiItem
 import ru.mesh.expressive.util.CollegeScheduleUtils
+import ru.mesh.expressive.util.matchLesson
+import ru.mesh.expressive.util.numericKey
 import ru.mesh.expressive.ui.platform.PlatformDownloadResult
 import ru.mesh.expressive.ui.platform.formatDecimal
 import ru.mesh.expressive.ui.platform.platformClearWebCookies
@@ -2592,11 +2595,13 @@ class MeshMainViewModel(
 
     private fun applyLessonDetails(base: LessonScheduleItem, detailed: LessonScheduleItem?): LessonScheduleItem {
         if (detailed == null) return base
+        val tests = detailed.testMaterials.ifEmpty { base.testMaterials }
+        val files = detailed.fileMaterials.ifEmpty { base.fileMaterials }
         return base.copy(
             room = if (detailed.room.isNotBlank()) detailed.room else base.room,
             locationInfo = detailed.locationInfo ?: base.locationInfo,
             teacherName = if (detailed.teacherName.isNotBlank() && detailed.teacherName != "Учитель") detailed.teacherName else base.teacherName,
-            homework = detailed.homework ?: base.homework,
+            homework = detailed.homework?.takeIf { it.isNotBlank() } ?: base.homework,
             topic = detailed.topic ?: base.topic,
             mark = detailed.mark ?: base.mark,
             rawMark = detailed.rawMark ?: base.rawMark,
@@ -2608,20 +2613,26 @@ class MeshMainViewModel(
             markControlForm = detailed.markControlForm ?: base.markControlForm,
             markCreatedAt = detailed.markCreatedAt ?: base.markCreatedAt,
             marks = if (detailed.marks.isNotEmpty()) detailed.marks else base.marks,
-            testMaterials = detailed.testMaterials,
-            fileMaterials = detailed.fileMaterials,
-            materialsCount = detailed.fileMaterials.size + detailed.testMaterials.size,
+            testMaterials = tests,
+            fileMaterials = files,
+            materialsCount = maxOf(base.materialsCount, files.size + tests.size),
             studentWork = detailed.studentWork ?: base.studentWork
         )
     }
 
+    private var lessonRequest: Job? = null
+    private var markRequest: Job? = null
+    private var homeworkRequest: Job? = null
+
     fun openLessonDetails(lesson: LessonScheduleItem) {
+        lessonRequest?.cancel()
+        _isLessonDetailsLoading.value = false
         _selectedLessonForDetails.value = lesson
         val parts = lesson.mergedLessons?.takeIf { it.size > 1 }
         if (parts != null) {
             val partIds = parts.map { it.id.replace("ev_", "").substringBefore("_").toLongOrNull() }
             if (partIds.any { it != null && it > 0 }) {
-                viewModelScope.launch {
+                lessonRequest = viewModelScope.launch {
                     _isLessonDetailsLoading.value = true
                     val enrichedParts = coroutineScope {
                         parts.mapIndexed { idx, part ->
@@ -2634,6 +2645,7 @@ class MeshMainViewModel(
                             }
                         }.awaitAll()
                     }
+                    ensureActive()
                     _selectedLessonForDetails.value = CollegeScheduleUtils.combineLessonPairDetails(
                         parts = enrichedParts,
                         pairNumber = lesson.lessonNumber
@@ -2646,9 +2658,10 @@ class MeshMainViewModel(
 
         val lessonIdLong = lesson.id.replace("ev_", "").substringBefore("_").toLongOrNull()
         if (lessonIdLong != null && lessonIdLong > 0) {
-            viewModelScope.launch {
+            lessonRequest = viewModelScope.launch {
                 _isLessonDetailsLoading.value = true
                 val detailed = repository.fetchLessonDetails(lessonIdLong)
+                ensureActive()
                 if (detailed != null) {
                     _selectedLessonForDetails.value = applyLessonDetails(lesson, detailed)
                 }
@@ -2658,27 +2671,34 @@ class MeshMainViewModel(
     }
 
     fun closeLessonDetails() {
+        lessonRequest?.cancel()
+        _isLessonDetailsLoading.value = false
         _selectedLessonForDetails.value = null
     }
 
     fun openMarkDetails(lesson: LessonScheduleItem) {
+        markRequest?.cancel()
+        _markSubjectRanks.value = emptyList()
         _selectedMarkLesson.value = lesson
         _selectedMarkDetailed.value = null
         val targetMarkId = lesson.markId ?: lesson.id.replace("ev_", "").substringBefore("_").toLongOrNull()
-        viewModelScope.launch {
+        markRequest = viewModelScope.launch {
             _isMarkSubjectRanksLoading.value = true
             _isMarkDetailedLoading.value = true
             try {
                 if (targetMarkId != null && targetMarkId > 0) {
                     val detailed = repository.fetchMarkDetails(targetMarkId)
+                    ensureActive()
                     _selectedMarkDetailed.value = detailed
                 }
             } catch (_: Exception) {
             } finally {
-                _isMarkDetailedLoading.value = false
+                if (coroutineContext[Job]?.isActive == true) _isMarkDetailedLoading.value = false
             }
 
+            ensureActive()
             val ranks = repository.fetchLessonClassRank(lesson)
+            ensureActive()
             _markSubjectRanks.value = ranks
             _isMarkSubjectRanksLoading.value = false
         }
@@ -2706,6 +2726,9 @@ class MeshMainViewModel(
     }
 
     fun closeMarkDetails() {
+        markRequest?.cancel()
+        _isMarkDetailedLoading.value = false
+        _isMarkSubjectRanksLoading.value = false
         _selectedMarkLesson.value = null
         _selectedMarkDetailed.value = null
         _markSubjectRanks.value = emptyList()
@@ -2730,14 +2753,13 @@ class MeshMainViewModel(
     private fun findLessonIdInSchedule(homework: ru.mesh.expressive.data.model.HomeworkItem): Long? {
         val targetDate = homework.rawTargetDate.ifBlank { homework.rawDueDate }.substringBefore("T")
         val candidates = if (targetDate.isNotBlank()) weekSchedule.value[targetDate].orEmpty() else emptyList()
-        val matched = candidates.firstOrNull {
-            it.subject.equals(homework.subject, ignoreCase = true)
-        } ?: weekSchedule.value.values.flatten().firstOrNull {
+        val matched = if (targetDate.isNotBlank()) homework.matchLesson(candidates)
+        else weekSchedule.value.values.flatten().singleOrNull {
             it.subject.equals(homework.subject, ignoreCase = true) &&
                 !it.homework.isNullOrBlank() &&
                 it.homework.trim() == homework.description.trim()
         }
-        return matched?.id?.toLongOrNull()
+        return matched?.numericKey()
     }
 
     fun openHomeworkDetails(
@@ -2758,6 +2780,7 @@ class MeshMainViewModel(
             )
         } else homework
 
+        homeworkRequest?.cancel()
         _selectedHomeworkForDetails.value = normalizedHomework
         val directLessonId = normalizedHomework.lessonId?.takeIf { it > 0L }
         val initialLessonId = directLessonId ?: findLessonIdInSchedule(normalizedHomework)
@@ -2780,7 +2803,7 @@ class MeshMainViewModel(
             (normalizedHomework.hasDigitalTest || normalizedHomework.materialsCount > 0 || !normalizedHomework.materialRefs.isNullOrEmpty() || hasMisclassifiedTestInFiles)
         if (needsMaterialsFetch && ((initialLessonId != null && initialLessonId > 0) || hasMaterialRefs || canLoadDateRange || hasMisclassifiedTestInFiles)) {
             _isLoadingHomeworkMaterials.value = true
-            viewModelScope.launch {
+            homeworkRequest = viewModelScope.launch {
                 try {
                     var lessonId = initialLessonId
                     if (lessonId == null && targetDate.length == 10) {
@@ -2824,6 +2847,7 @@ class MeshMainViewModel(
                     )
 
                     if (fetchedFromServer || finalFiles.isNotEmpty() || finalTests.isNotEmpty() || hasMisclassifiedTestInFiles) {
+                        ensureActive()
                         val firstTestUrl = finalTests.firstOrNull { !it.url.isNullOrBlank() }?.url
                         repository.updateHomeworkWithMaterials(
                             homeworkId = normalizedHomework.id,
@@ -2833,6 +2857,7 @@ class MeshMainViewModel(
                             digitalTestUrl = firstTestUrl,
                             replaceFiles = fetchedFromServer || hasMisclassifiedTestInFiles
                         )
+                        ensureActive()
                         val current = _selectedHomeworkForDetails.value
                         if (current?.id == normalizedHomework.id) {
                             val mergedTests = finalTests.ifEmpty { current.testMaterials }
@@ -2850,7 +2875,7 @@ class MeshMainViewModel(
                     }
                 } catch (_: Exception) {
                 } finally {
-                    _isLoadingHomeworkMaterials.value = false
+                    if (coroutineContext[Job]?.isActive == true) _isLoadingHomeworkMaterials.value = false
                 }
             }
         } else {
@@ -2859,6 +2884,7 @@ class MeshMainViewModel(
     }
 
     fun closeHomeworkDetails() {
+        homeworkRequest?.cancel()
         _isLoadingHomeworkMaterials.value = false
         _selectedHomeworkForDetails.value = null
     }
@@ -2892,6 +2918,12 @@ class MeshMainViewModel(
                 _selectedHomeworkForDetails.value = updated
             }
         }
+    }
+
+    private var exerciseLaunch: Job? = null
+    internal fun cancelExerciseLaunch() {
+        exerciseLaunch?.cancel()
+        exerciseLaunch = null
     }
 
     private val _activeTestExecutionUrl = MutableStateFlow<String?>(null)
@@ -2959,7 +2991,10 @@ class MeshMainViewModel(
     private var lastTestMaterialUuid: String? = null
     private var lastTestLessonId: Long? = null
 
+    private var resultRequest: Job? = null
+
     fun openCdzResult(url: String, title: String = "Результат ЦДЗ") {
+        resultRequest?.cancel()
         closeLessonDetails()
         closeHomeworkDetails()
         if (!CdzResultUrl.isResultUrl(url)) {
@@ -2976,9 +3011,10 @@ class MeshMainViewModel(
             title = title,
             url = url
         )
-        viewModelScope.launch {
+        resultRequest = viewModelScope.launch {
             try {
                 val data = cdzResultRepository.load(url)
+                ensureActive()
                 val current = _cdzResultState.value
                 if (current.visible && current.url == url) {
                     _cdzResultState.value = current.copy(
@@ -3015,6 +3051,7 @@ class MeshMainViewModel(
         materialUuid: String? = null,
         lessonId: Long? = null
     ) {
+        resultRequest?.cancel()
         lastResultLaunchArgs = {
             openTestResults(url, title, homeworkEntryId, materialUuid, lessonId)
         }
@@ -3029,12 +3066,14 @@ class MeshMainViewModel(
             loading = true,
             title = title
         )
-        viewModelScope.launch {
+        resultRequest = viewModelScope.launch {
             try {
                 val resolvedUrl = repository.resolveTestLaunchUrl(url, homeworkEntryId, materialUuid, lessonId)
                     .ifBlank { url }
+                ensureActive()
                 if (CdzResultUrl.isResultUrl(resolvedUrl)) {
                     val data = cdzResultRepository.load(resolvedUrl)
+                    ensureActive()
                     val current = _cdzResultState.value
                     if (current.visible) {
                         _cdzResultState.value = current.copy(
@@ -3084,6 +3123,7 @@ class MeshMainViewModel(
                 }
                 val resultUrl = "${CdzSolveClient.BASE}/exam/challenge/$challenge/attempt/$targetAttemptId"
                 val data = cdzResultRepository.load(resultUrl)
+                ensureActive()
                 val current = _cdzResultState.value
                 if (current.visible) {
                     _cdzResultState.value = current.copy(
@@ -3120,6 +3160,7 @@ class MeshMainViewModel(
     }
 
     fun closeCdzResult() {
+        resultRequest?.cancel()
         lastResultLaunchArgs = null
         _cdzResultState.value = CdzResultUiState()
         refreshGamificationWorksIfNeeded()
@@ -3249,8 +3290,10 @@ class MeshMainViewModel(
         lastTestHomeworkEntryId = homeworkEntryId
         lastTestMaterialUuid = materialUuid
         lastTestLessonId = lessonId
-        viewModelScope.launch {
+        cancelExerciseLaunch()
+        exerciseLaunch = viewModelScope.launch {
             val resolvedUrl = repository.resolveTestLaunchUrl(url, homeworkEntryId, materialUuid, lessonId)
+            if (coroutineContext[Job]?.isActive != true) return@launch
             val effectiveUrl = resolvedUrl.ifBlank { url }
             val derivedPage = ru.mesh.expressive.data.repository.CdzSolveClient.derivePageUrl(effectiveUrl)
             val inspectionUrl = derivedPage ?: effectiveUrl
@@ -3319,9 +3362,10 @@ class MeshMainViewModel(
         lastTestMaterialUuid = materialUuid
         lastTestLessonId = lessonId
         _activeTestExecutionTitle.value = title
-        viewModelScope.launch {
+        cancelExerciseLaunch()
+        exerciseLaunch = viewModelScope.launch {
             val resolvedUrl = repository.resolveTestLaunchUrl(url, homeworkEntryId, materialUuid, lessonId)
-            _activeTestExecutionUrl.value = resolvedUrl
+            if (coroutineContext[Job]?.isActive == true) _activeTestExecutionUrl.value = resolvedUrl.ifBlank { url }
         }
     }
 

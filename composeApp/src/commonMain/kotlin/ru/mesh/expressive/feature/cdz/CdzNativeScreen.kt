@@ -619,6 +619,8 @@ fun CdzNativeScreen(
     }
 }
 
+internal val LocalArchiveCdzHeader = androidx.compose.runtime.staticCompositionLocalOf { false }
+
 @Composable
 internal fun CdzHeader(
     title: String,
@@ -639,7 +641,8 @@ internal fun CdzHeader(
 ) {
     val headerShape = RoundedCornerShape(bottomStart = 24.dp, bottomEnd = 24.dp)
     var browserMenuExpanded by remember { mutableStateOf(false) }
-    val headerContainerColor = MaterialTheme.colorScheme.surfaceContainer.let { base ->
+    val headerContainerColor = if (LocalArchiveCdzHeader.current) Color.Transparent
+    else MaterialTheme.colorScheme.surfaceContainer.let { base ->
         if (hasWallpaper && base.alpha >= 0.99f) base.copy(alpha = 0.78f) else base.copy(alpha = 1f)
     }
 

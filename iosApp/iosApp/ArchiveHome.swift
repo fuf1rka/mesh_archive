@@ -50,7 +50,7 @@ private struct ArchiveDock: View {
     var body: some View {
         HStack(spacing: 0) {
             ForEach(SectionID.allCases, id: \.self) { item in
-                let selected = diary.section == item
+                let selected = diary.expanded ? item == .more : diary.section == item
                 Button { diary.select(item) } label: {
                     VStack(spacing: 3) {
                         Image(systemName: item.symbol)
@@ -94,6 +94,9 @@ struct ArchiveHome: View {
         ZStack(alignment: .bottom) {
             ArchiveWallpaper(path: bridge.photoPath, dim: Double(bridge.dim), blur: Double(bridge.blur))
                 .ignoresSafeArea()
+            if diary.expanded {
+                ModuleView(diary: diary).padding(.bottom, 74)
+            } else {
             ScrollView {
                 VStack(spacing: 16) {
                     header
@@ -137,6 +140,7 @@ struct ArchiveHome: View {
                     try? await Task.sleep(nanoseconds: 100_000_000)
                 }
             }
+            }
             ArchiveDock(diary: diary)
         }
         .buttonStyle(.plain)
@@ -171,9 +175,10 @@ struct ArchiveHome: View {
             Spacer(minLength: 6)
             Menu {
                 Button("Вид расписания") { appearance = true }
-                Button("Профиль и настройки") { diary.open("SETTINGS") }
+                Button("Профиль") { diary.open("PROFILE") }
+                Button("Настройки") { diary.open("SETTINGS") }
                 Button("Дневник") { diary.open("DASHBOARD") }
-                Button("Все возможности раздела") { diary.open(diary.section.route) }
+                Button("Поиск") { diary.open("SEARCH") }
             } label: {
                 Image(systemName: "person").frame(width: 44, height: 44).archiveGlass()
             }.accessibilityLabel("Профиль и действия")

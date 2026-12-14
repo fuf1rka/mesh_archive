@@ -33,7 +33,6 @@ enum SchoolDate {
 struct ScheduleView: View {
     @ObservedObject var diary: Diary
     @State private var selectedLesson: LessonSelection?
-    @State private var pendingDetail: LessonScheduleItem?
     @Environment(\.dynamicTypeSize) private var size
     private var bridge: ArchiveBridge { diary.bridge }
     private var monday: Date { SchoolDate.monday(diary.day) }
@@ -48,7 +47,7 @@ struct ScheduleView: View {
                 HStack { summary }
             }
             weekControls
-            let lessons = bridge.lessons(day: SchoolDate.key(diary.day))
+            let lessons = bridge.rows(day: SchoolDate.key(diary.day))
             if bridge.failed && !bridge.offline {
                 Button { bridge.loadWeek(start: SchoolDate.key(monday), force: true) } label: {
                     Label("Не удалось обновить неделю. Повторить", systemImage: "arrow.clockwise")
@@ -68,9 +67,9 @@ struct ScheduleView: View {
                         ForEach(lessons.indices, id: \.self) { i in
                             let lesson = lessons[i]
                             Button {
-                                selectedLesson = LessonSelection(item: lesson)
+                                selectedLesson = LessonSelection(item: lesson.item)
                             } label: {
-                                LessonLine(lesson: lesson, bridge: bridge, day: diary.day,
+                                LessonLine(row: lesson, bridge: bridge, day: diary.day,
                                            now: context.date, separator: i < lessons.count - 1)
                             }.accessibilityIdentifier("lesson.\(i)")
                         }
@@ -79,16 +78,8 @@ struct ScheduleView: View {
             }
         }
         .task(id: weekID) { bridge.loadWeek(start: SchoolDate.key(monday), force: false) }
-        .sheet(item: $selectedLesson, onDismiss: {
-            if let item = pendingDetail {
-                pendingDetail = nil
-                diary.open("SCHEDULE") { bridge.openLesson(item: item) }
-            }
-        }) { selection in
-            LessonSheet(item: selection.item, day: diary.day) {
-                pendingDetail = selection.item
-                selectedLesson = nil
-            }
+        .sheet(item: $selectedLesson, onDismiss: { bridge.clearLesson() }) { selection in
+            LessonSheet(diary: diary, original: selection.item, day: diary.day)
         }
     }
 
@@ -167,64 +158,68 @@ struct ScheduleView: View {
     }
 }
 
-private struct LessonSelection: Identifiable {
+struct LessonSelection: Identifiable {
     let id = UUID()
     let item: LessonScheduleItem
 }
 
-private struct LessonSheet: View {
-    let item: LessonScheduleItem
+struct LessonSheet: View {
+    @ObservedObject var diary: Diary
+    let original: LessonScheduleItem
     let day: Date
-    let more: () -> Void
-    @Environment(\.dismiss) private var dismiss
-
-    @ViewBuilder private func field(_ title: String, _ value: String?) -> some View {
-        if let value, !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            VStack(alignment: .leading, spacing: 6) {
-                Text(title).font(.footnote).foregroundColor(.secondary)
-                Text(value).textSelection(.enabled)
-            }
-            Divider()
-        }
-    }
+    @State private var assignment: HomeworkItem?
+    @State private var mark: MarkItem?
+    private var bridge: ArchiveBridge { diary.bridge }
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Button("Назад") { dismiss() }.frame(minHeight: 44)
-                Spacer()
-                Text(SchoolDate.title(day)).font(.subheadline).foregroundColor(.secondary)
-            }.padding(.horizontal, 22).padding(.top, 12)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    HStack(spacing: 14) {
-                        SubjectSymbol(subject: item.subject)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(item.subject).font(.system(.title2, design: .serif).bold())
-                            Text([item.startTime, item.endTime].filter { !$0.isEmpty }.joined(separator: "–"))
-                                .monospacedDigit().foregroundColor(.secondary)
-                        }
-                    }
-                    if item.isCanceled { Text("Урок отменён") }
-                    else if item.isReplaced { Text("Замена") }
-                    field("Место", [item.room, item.locationInfo ?? ""].filter { !$0.isEmpty }.joined(separator: " · "))
-                    field("Преподаватель", item.teacherName)
-                    field("Тема урока", item.topic)
-                    field("Домашнее задание", item.homework)
-                    field("Оценка", item.rawMark)
-                    field("Комментарий", item.markComment)
-                    Button(action: more) {
-                        Label("Материалы и подробности", systemImage: "doc.text")
-                            .frame(maxWidth: .infinity, minHeight: 54).archiveGlass()
-                    }.accessibilityIdentifier("lesson.materials")
-                }.padding(22)
+        let item = bridge.detailLesson ?? original
+        let info = bridge.lessonInfo(item: item, day: SchoolDate.key(day))
+        let work = item.studentWork?.files ?? []
+        DetailPage(SchoolDate.title(day)) {
+            SubjectHeading(name: item.subject, detail: [item.startTime, item.endTime].filter { !$0.isEmpty }.joined(separator: "–"))
+            if item.isCanceled { Text("Урок отменён") }
+            else if item.isReplaced { Text("Замена") }
+            CaptionField("Место", [item.room, item.locationInfo ?? ""].filter { !$0.isEmpty }.joined(separator: " · "))
+            CaptionField("Преподаватель", item.teacherName)
+            CaptionField("Тема урока", item.topic)
+            Divider()
+            CaptionField("Домашнее задание", info.text)
+            ForEach(info.tasks.indices, id: \.self) { i in
+                let linked = info.tasks[i]
+                let number = info.tasks.count > 1 ? " \(i + 1)" : ""
+                let test = bridge.digital(item: linked)
+                QuietAction(label: (test ? "Открыть ЦДЗ" : "Открыть задание") + number,
+                            symbol: test ? "display" : "book") { assignment = linked }
             }
-        }.background(Color.black.ignoresSafeArea()).tint(.white).preferredColorScheme(.dark)
+            ExerciseList(diary: diary, materials: info.materials, expected: !info.materials.exercises.isEmpty,
+                         loading: bridge.lessonLoading, reload: { bridge.openLesson(item: original) },
+                         resume: { bridge.openLesson(item: original) })
+            if !info.marks.isEmpty {
+                Text("Оценки").font(.headline)
+                ForEach(info.marks.indices, id: \.self) { i in
+                    MarkRow(item: info.marks[i]) { mark = info.marks[i] }
+                }
+            }
+            if !work.isEmpty {
+                Text("Мои работы").font(.headline)
+                ForEach(work.indices, id: \.self) { i in
+                    ResourceLinkRow(bridge: bridge, name: work[i].fileName, url: work[i].fileUrl)
+                }
+            }
+            TransferView(diary: diary, lesson: item)
+        }
+        .onAppear { bridge.clearReport(); bridge.openLesson(item: original) }
+        .sheet(isPresented: Binding(get: { assignment != nil }, set: { if !$0 { assignment = nil } }),
+               onDismiss: { bridge.clearTask(); bridge.openLesson(item: original) }) {
+            if let assignment { AssignmentDetail(diary: diary, original: assignment) }
+        }
+        .markSheet(diary: diary, selected: $mark)
     }
 }
 
 private struct LessonLine: View {
-    let lesson: LessonScheduleItem
+    let row: ArchiveLesson
+    private var lesson: LessonScheduleItem { row.item }
     let bridge: ArchiveBridge
     let day: Date
     let now: Date
@@ -253,8 +248,8 @@ private struct LessonLine: View {
     }
 
     var body: some View {
-        HStack(spacing: 13) {
-            SubjectSymbol(subject: lesson.subject, current: remaining != nil)
+        HStack(alignment: .top, spacing: 13) {
+            SubjectSymbol(subject: lesson.subject, current: remaining != nil).padding(.top, 13)
             VStack(alignment: .leading, spacing: 6) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text(lesson.subject).font(.system(.headline, design: .serif)).strikethrough(lesson.isCanceled)
@@ -268,6 +263,17 @@ private struct LessonLine: View {
                     if let remaining {
                         Text("Ещё \(remaining) мин").font(.caption.weight(.medium)).padding(.horizontal, 7)
                             .padding(.vertical, 3).background(.white.opacity(0.13), in: Capsule())
+                    }
+                }
+                if !row.text.isEmpty || row.digital {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text(row.digital ? "ЦДЗ" : "ДЗ").font(.caption.weight(.semibold))
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .background(.white.opacity(0.10), in: Capsule())
+                        Text(row.text.isEmpty ? "Открыть задание" : row.text)
+                            .font(.subheadline).foregroundColor(.white.opacity(0.86))
+                            .lineLimit(size.isAccessibilitySize ? nil : 2)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
             }.padding(.vertical, 13).frame(minHeight: 76)

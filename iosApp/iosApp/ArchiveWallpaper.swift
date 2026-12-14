@@ -3,6 +3,11 @@ import PhotosUI
 import ImageIO
 
 private enum WallpaperFile {
+    private static let cache: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 1
+        return cache
+    }()
     static var folder: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
     }
@@ -17,10 +22,13 @@ private enum WallpaperFile {
 
     static func removeOwned(_ path: String?) {
         guard let path, URL(fileURLWithPath: path).lastPathComponent.hasPrefix("archivemesh-wall-") else { return }
+        cache.removeObject(forKey: resolve(path).path as NSString)
         try? FileManager.default.removeItem(at: resolve(path))
     }
 
     static func thumbnail(_ url: URL) -> UIImage? {
+        let owned = url.lastPathComponent.hasPrefix("archivemesh-wall-")
+        if owned, let cached = cache.object(forKey: url.path as NSString) { return cached }
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
@@ -29,7 +37,9 @@ private enum WallpaperFile {
         ]
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
               let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
-        return UIImage(cgImage: image)
+        let result = UIImage(cgImage: image)
+        if owned { cache.setObject(result, forKey: url.path as NSString) }
+        return result
     }
 }
 

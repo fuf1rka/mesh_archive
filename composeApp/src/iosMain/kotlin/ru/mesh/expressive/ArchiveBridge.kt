@@ -1,8 +1,5 @@
 package ru.mesh.expressive
 
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.window.ComposeUIViewController
 import com.russhwolf.settings.Settings
 import kotlinx.coroutines.*
@@ -12,10 +9,14 @@ import platform.UIKit.UIViewController
 import ru.mesh.expressive.data.local.SessionManager
 import ru.mesh.expressive.data.model.*
 import ru.mesh.expressive.data.repository.MeshRepository
-import ru.mesh.expressive.ui.platform.iosEdgeSwipeBack
+import ru.mesh.expressive.ui.components.computeNextSchoolDayInfo
+import ru.mesh.expressive.ui.components.matchesNextSchoolDay
+import ru.mesh.expressive.ui.components.matchesToday
+import ru.mesh.expressive.ui.platform.platformReadBytesFromUriOrPath
+import ru.mesh.expressive.ui.viewmodel.DockSearchResult
 import ru.mesh.expressive.ui.viewmodel.MainTab
 import ru.mesh.expressive.ui.viewmodel.MeshMainViewModel
-import ru.mesh.expressive.util.diarySchedule
+import ru.mesh.expressive.util.*
 
 /** Shared by SwiftUI and every embedded Compose route. Never export credentials to the UI. */
 class ArchiveBridge {
@@ -32,9 +33,132 @@ class ArchiveBridge {
     private val loadingWeek = MutableStateFlow(false)
     private val failedWeek = MutableStateFlow(false)
 
-    fun controller(): UIViewController = ComposeUIViewController {
-        Box(Modifier.fillMaxSize().iosEdgeSwipeBack()) { App(model) }
+    fun controller(): UIViewController = ComposeUIViewController { ArchiveModule(model) }
+    fun exerciseController(): UIViewController = ComposeUIViewController { ArchiveModule(model, exerciseOnly = true) }
+    val route get() = model.currentTab.value.name
+    val routeTitle get() = tabTitle(model.currentTab.value)
+    val grades = ArchiveGrades(model)
+    val services = ArchiveServices(model)
+    val gpa get() = model.activeGpa.value
+    val user get() = model.studentProfile.value
+    val children get() = model.childrenList.value
+    val meals get() = model.mealsBalance.value
+    val attendance get() = model.attendance.value
+    val widgets get() = model.dashboardBlocks.value.map { it.name }
+    val widgetOptions get() = DashboardBlockType.entries.filter { !it.collegeOnly || model.isCollegeRegion.value }.map { it.name }
+    fun widgetTitle(key: String) = DashboardBlockType.valueOf(key).title
+    fun showWidget(key: String, enabled: Boolean) = model.toggleDashboardBlockVisibility(DashboardBlockType.valueOf(key), enabled)
+    fun moveWidget(index: Int, target: Int) = model.moveDashboardBlock(index, target)
+    fun resetWidgets() = model.resetDashboardBlocks()
+    val vacations get() = model.vacationPeriods.value
+    val averageScope get() = model.dashboardGpaScope.value
+    fun changeScope(key: String) = model.setDashboardGpaScope(key)
+    val hideCompleted get() = model.hideCompletedHomework.value
+    fun hideDone(enabled: Boolean) = model.toggleHideCompletedHomework(enabled)
+    fun selectChild(item: ChildProfileSummary) = model.selectChild(item.id)
+    fun search(query: String) = model.searchApp(query)
+    fun searchRoute(item: DockSearchResult) = item.targetTab.name
+    fun follow(item: DockSearchResult) = model.navigateFromSearch(item)
+    fun signOut() = model.logout()
+    val detailTask get() = model.selectedHomeworkForDetails.value
+    val detailLesson get() = model.selectedLessonForDetails.value
+    val taskLoading get() = model.isLoadingHomeworkMaterials.value
+    val lessonLoading get() = model.isLessonDetailsLoading.value
+    val markDetail get() = model.selectedMarkDetailed.value
+    val markLoading get() = model.isMarkDetailedLoading.value
+    val ranks get() = model.markSubjectRanks.value
+    val distribution: List<ArchiveCount> get() {
+        val server = markDetail?.classResults?.marksDistributions.orEmpty().mapNotNull { row ->
+            val label = row.markValue?.origin ?: row.markValue?.five?.toString() ?: return@mapNotNull null
+            label to (row.numberOfStudents ?: return@mapNotNull null)
+        }
+        val counts = server.ifEmpty {
+            ranks.mapNotNull { it.lessonMark?.toString() }.groupingBy { it }.eachCount().toList()
+        }
+        val total = counts.sumOf { it.second }.coerceAtLeast(1)
+        return counts.sortedByDescending { it.first.toIntOrNull() }
+            .map { (label, count) -> ArchiveCount(label, count, count.toDouble() / total) }
     }
+    val hasExercise get() = model.activeCdzSolve.value != null || model.activeTestExecutionUrl.value != null || model.cdzResultState.value.visible
+    val transferMessage get() = model.downloadStatusMessage.value
+    val transferring get() = model.isDownloadingFile.value
+    private val uploadMessage = MutableStateFlow("")
+    private val sending = MutableStateFlow(false)
+    val report get() = uploadMessage.value
+    val uploading get() = sending.value
+
+    fun taskKey(item: HomeworkItem) = item.id
+    fun canDelete(file: HomeworkAttachmentItem) = (file.fileId ?: file.id) != null
+    fun dueTasks(range: Int): List<HomeworkItem> = when (range) {
+        1 -> assignments.filter { it.matchesToday() }
+        2 -> computeNextSchoolDayInfo().let { info -> assignments.filter { it.matchesNextSchoolDay(info) } }
+        else -> assignments
+    }
+    fun taskMaterials(item: HomeworkItem) = ArchiveMaterials(item.teacherFiles, item.testMaterials, item.lessonId, item)
+    fun digital(item: HomeworkItem) = item.digital()
+    fun canSend(item: HomeworkItem) = (item.homeworkEntryStudentId ?: 0L) > 0L && hasSession
+    fun canSendLesson(item: LessonScheduleItem) = item.numericKey() != null && hasSession
+    fun retryTask(item: HomeworkItem) = model.openHomeworkDetails(item, forceRefresh = true)
+    fun clearTask() = model.closeHomeworkDetails()
+    fun clearMark() = model.closeMarkDetails()
+    fun clearLesson() = model.closeLessonDetails()
+    fun clearReport() { uploadMessage.value = ""; model.clearDownloadStatus() }
+    fun removeFile(item: HomeworkItem, file: HomeworkAttachmentItem) {
+        val key = item.homeworkEntryStudentId ?: return
+        val id = file.fileId ?: file.id ?: return
+        if (sending.value || !hasSession) return
+        sending.value = true
+        scope.launch {
+            try {
+                val ok = model.repository.deleteHomeworkAttachment(key, id)
+                uploadMessage.value = if (ok) "Файл удалён" else "Не удалось удалить файл"
+                if (ok) reloadTask(item)
+            } finally { sending.value = false }
+        }
+    }
+    private fun reloadTask(item: HomeworkItem) {
+        if (detailTask?.id == item.id) assignments.firstOrNull { it.id == item.id }?.let { model.openHomeworkDetails(it) }
+    }
+    fun submit(path: String, task: HomeworkItem?, lesson: LessonScheduleItem?, finished: () -> Unit) {
+        if (sending.value || !hasSession) { finished(); return }
+        sending.value = true
+        uploadMessage.value = ""
+        scope.launch {
+            try {
+                val (name, data) = platformReadBytesFromUriOrPath(path) ?: error("file")
+                val (mime, bytes) = data
+                val ok = when {
+                    task != null -> model.repository.uploadHomeworkAttachment(
+                        task.homeworkEntryStudentId ?: error("assignment"), bytes, name, mime)
+                    lesson != null -> model.repository.uploadStudentWorkPhoto(
+                        lessonScheduleItemId = lesson.numericKey() ?: error("lesson"),
+                        fileName = name, bytes = bytes, mimeType = mime).isSuccess
+                    else -> false
+                }
+                uploadMessage.value = if (ok) "Файл отправлен" else "Не удалось отправить файл"
+                if (ok && task != null) reloadTask(task)
+                if (ok && lesson != null && detailLesson?.id == lesson.id) openLesson(lesson)
+            } catch (_: Exception) {
+                uploadMessage.value = "Не удалось загрузить файл"
+            } finally { sending.value = false; finished() }
+        }
+    }
+    fun startExercise(item: ArchiveExercise, results: Boolean) {
+        if (!item.available || hasExercise) return
+        if (results && !item.resultOnly) {
+            model.openTestResults(item.url, item.title, item.entry, item.uuid, item.lesson)
+        } else {
+            model.openTestExecution(item.url, item.title, item.entry, item.uuid, item.lesson, item.type)
+        }
+    }
+    fun endExercise() {
+        model.cancelExerciseLaunch()
+        if (model.cdzResultState.value.visible) model.closeCdzResult()
+        if (model.activeCdzSolve.value != null) model.closeCdzSolve()
+        if (model.activeTestExecutionUrl.value != null || openingBrowser) model.closeTestExecution()
+    }
+
+    val openingBrowser get() = model.activeTestExecutionTitle.value != null && model.activeTestExecutionUrl.value == null
 
     val atLogin get() = model.currentTab.value == MainTab.AUTH
     val regionName get() = model.selectedRegion.value.shortName
@@ -81,7 +205,20 @@ class ArchiveBridge {
                 studentProfile, mealsBalance, recentMarks, homeworkList, subjectSummaries,
                 weekSchedule, scheduleToday, scheduleTomorrow, customClubs, hideExtraActivities,
                 showScheduleTeacher, showScheduleRoom, showScheduleReplacement, isCollegeRegion,
-                wallpaperPath, wallpaperDim, wallpaperBlur, hapticFeedbackEnabled)
+                wallpaperPath, wallpaperDim, wallpaperBlur, hapticFeedbackEnabled,
+                selectedHomeworkForDetails, selectedLessonForDetails, selectedMarkDetailed,
+                isLoadingHomeworkMaterials, isLessonDetailsLoading, isMarkDetailedLoading, markSubjectRanks,
+                activeCdzSolve, activeTestExecutionUrl, activeTestExecutionTitle, cdzResultState,
+                childrenList, model.classmates, model.attendance,
+                eventsFeed, dashboardBlocks, vacationPeriods, dashboardGpaScope, showWeightedGpa,
+                periodsSchedules, corePeriods, studyPeriodMode,
+                hideCompletedHomework, roundingLimits, uploadMessage, sending,
+                isDownloadingFile, downloadStatusMessage, activeGpa, collegeAttestations,
+                collegeStudentCard, moskvenokState, circleSearchResults, portfolioAchievements,
+                govExams, egeOgeExams, academicClassRanks, rewards, tournaments, softSkillsState,
+                workbookState, isTournamentsLoading, isCircleSearching, isClassmatesLoading,
+                isEventsFeedLoading, isCollegeStudentCardLoading, isCollegeAttestationLoading,
+                tournamentsError, circleSearchError, collegeAttestationError, collegeStudentCardError)
         }
         observer = scope.launch {
             combine(sources.map { source -> source.map { Unit } }) { Unit }.collect { changed() }
@@ -101,7 +238,6 @@ class ArchiveBridge {
     fun openLesson(item: LessonScheduleItem) = model.openLessonDetails(item)
     fun openTask(item: HomeworkItem) = model.openHomeworkDetails(item)
     fun openMark(item: MarkItem) = model.openMarkDetails(item)
-    fun calculator(item: SubjectSummary) = model.openMarkCalculator(item)
     fun average(item: SubjectSummary): String {
         val result = item.displayedAverage(model.showWeightedGpa.value)
         if (!result.hasValue) return "—"
@@ -110,6 +246,8 @@ class ArchiveBridge {
     }
 
     fun closeDetails() {
+        endExercise()
+        if (model.isGiftSendActive.value) model.closeGiftSend()
         model.closeLessonDetails()
         model.closeMarkDetails()
         model.closeHomeworkDetails()
@@ -141,5 +279,13 @@ class ArchiveBridge {
             model.scheduleToday.value, model.scheduleTomorrow.value,
             if (hasSession) model.customClubs.value else emptyList(), college, hideActivities
         )
+    }
+
+    fun lessonInfo(item: LessonScheduleItem, day: String) =
+        ArchiveLesson(item, item.tasksOn(day, assignments, lessons(day)))
+    fun rows(day: String): List<ArchiveLesson> {
+        val peers = lessons(day)
+        val tasks = assignments
+        return peers.map { ArchiveLesson(it, it.tasksOn(day, tasks, peers)) }
     }
 }
